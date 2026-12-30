@@ -68,7 +68,7 @@ The toolbar badge turns green while there are citations you haven't looked at ye
 ## 📈 How the growth curve works
 
 - Every successful sync saves that day's total citations (a later sync on the same day replaces it), so the curve gains one point per day.
-- Once there is a week of daily data, switch between **30D**, **1Y** and **All**. **30D** is a staircase with one step per day; **1Y** and **All** are smooth curves. Time runs evenly across all three, so a steeper line always means faster growth. The number at the top left is the growth over the chosen range.
+- Once there is a week of daily data, switch between **30D**, **1Y** and **All**. **30D** is a staircase with one step per day; **1Y** and **All** are smooth curves. Time runs evenly across all three, so a steeper line always means faster growth. In **30D** and **1Y**, the number at the top left is the growth over that range.
 - The lighter part of the curve is the time before the extension started recording. The small dots are your real year-end totals from Scholar's citations-per-year chart. Between them the curve is an **estimate** (marked `≈` when you hover): each paper builds up to its current citations from the month it was posted on arXiv, or from the start of its publication year if Scholar lists no arXiv number. The estimate always passes through the real totals and needs no extra requests to Scholar.
 
 ## 💾 Backing up your history

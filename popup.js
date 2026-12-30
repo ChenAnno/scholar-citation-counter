@@ -491,7 +491,9 @@ function paperRow(item, isUnread) {
   meta.push(item.isNew ? "new paper" : `${numberFormat.format(item.before)} → ${numberFormat.format(item.cites)}`);
 
   const body = el("span", "paper-body");
-  body.append(el("span", "paper-title", item.title), el("span", "paper-meta", meta.join(" · ")));
+  const titleEl = el("span", "paper-title", item.title);
+  titleEl.title = item.title;   // long titles are cut to two lines
+  body.append(titleEl, el("span", "paper-meta", meta.join(" · ")));
   row.append(el("span", "paper-delta", `+${numberFormat.format(item.delta)}`), body);
   if (href) row.append(icon("tpl-arrow", "paper-go"));
   return row;
@@ -891,7 +893,7 @@ function renderChart(snap, rangeLabel) {
     endLabel.setAttribute("visibility", "hidden");
     tipDate.textContent = pointLabel(p);
     tipValue.textContent = totalLabel(p);
-    tipGain.textContent = p.estimated ? "estimated" : p.gain == null ? "" : signed(p.gain);
+    tipGain.textContent = p.gain == null ? "" : signed(p.gain);
     tipGain.hidden = !tipGain.textContent;
     tip.hidden = false;
     // A rising line leaves the space above and to the left empty, so the tooltip goes there
@@ -940,13 +942,14 @@ function renderChart(snap, rangeLabel) {
       });
       seg.append(btn);
     }
-    const gainEl = el("div", "range-gain");
-    gainEl.append(
-      el("span", gain > 0 ? "range-gain-value" : "range-gain-value is-flat", `${gainIsEstimate ? "≈ " : ""}${signed(gain)}`),
-      period
-    );
     const row = el("div", "range-row");
-    row.append(gainEl, seg);
+    // All has no gain: it would only repeat the total.
+    if (range !== "All") {
+      const gainEl = el("div", gain > 0 ? "range-gain" : "range-gain is-flat", `${gainIsEstimate ? "≈ " : ""}${signed(gain)}`);
+      gainEl.title = period;
+      row.append(gainEl);
+    }
+    row.append(seg);
     parts.push(row);
   }
   parts.push(wrap);
