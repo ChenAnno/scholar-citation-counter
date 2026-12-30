@@ -78,6 +78,8 @@ function parsePapers(html) {
     const citesMatch = row.match(/class="gsc_a_ac\b[^"]*"[^>]*>([^<]*)</);
     const citesIdMatch = row.match(/[?&;]cites=([\d,]+)/);
     const yearMatch = row.match(/class="gsc_a_h\b[^"]*"[^>]*>(\d{4})</);
+    // An arXiv number starts with the year and month it was posted: 2605.01234 is May 2026.
+    const arxivMatch = row.match(/(?:arxiv:\s*|\babs\/)(\d{2})(0[1-9]|1[0-2])\.\d{4,5}/i);
 
     papers.push({
       // Scholar's per-paper ID is stable across title edits; the title is only a fallback.
@@ -85,7 +87,8 @@ function parsePapers(html) {
       title,
       cites: citesMatch ? toInt(citesMatch[1]) : 0,
       citesId: citesIdMatch ? citesIdMatch[1] : "",
-      year: yearMatch ? yearMatch[1] : ""
+      year: yearMatch ? yearMatch[1] : "",
+      posted: arxivMatch ? `20${arxivMatch[1]}-${arxivMatch[2]}` : ""
     });
   }
   return papers;
@@ -120,9 +123,7 @@ async function runSync() {
       if (page > 0) await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
 
       const url = buildProfileUrl(cfg, { cstart: page * PAGE_SIZE, pagesize: PAGE_SIZE });
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' }
-      });
+      const response = await fetch(url);
 
       if (response.url.includes("google.com/sorry") || response.status === 429) {
         return fail("CAPTCHA", response.url);

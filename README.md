@@ -12,7 +12,8 @@ Designed with a calm, Morandi-inspired color palette and an iOS-style slide-up i
 
 - **Live citation badge** — your total citation count sits on the extension icon and turns green when new citations are waiting.
 - **New citations** — see exactly which papers gained citations, with before → after counts. Click a paper to see who cited it, newest first. The list stays for a day after you first open it, or clear it yourself with **Clear now**.
-- **Citation growth** — the 📈 button (top left of the card) opens a curve of your total citations, recorded every day and growing as time passes (30D / 1Y / All). Before recording began, it starts from Scholar's year-end totals.
+- **Citation growth** — the 📈 button (top left of the card) opens a curve of your total citations, recorded every day (30D / 1Y / All). For the time before recording began, it estimates the curve from Scholar's yearly totals and when each paper came out.
+- **Backup** — export your recorded history to a file and import it again, for example on another computer or after reinstalling.
 - **At a glance** — your total citations, with a `+N` for what's new, plus Homepage and Scholar buttons.
 - **Tap your name to sync** — your display name at the top is the sync button. Set it to an emoji like 🚀 and it flies while syncing.
 - **Privacy-friendly** — everything runs locally in your browser. No accounts, no servers, no tracking. Your configuration is stored only in `chrome.storage.local`.
@@ -42,7 +43,7 @@ On first launch the popup opens the **Settings** drawer automatically. Fill in:
 |-------|----------|-------------|
 | **Google Scholar profile** | ✅ | Paste your full profile URL, e.g. `https://scholar.google.com/citations?user=XXXXXXXX`. You can also paste just the `user` ID. The language (`hl`) and domain (e.g. `scholar.google.com.hk`) are picked up automatically from the URL. |
 | **Display name** | — | The name shown at the top of the card. Defaults to the name on your Scholar profile. |
-| **Homepage URL** | — | If set, your display name links to your personal site. |
+| **Homepage URL** | — | If set, a **Homepage** button on the card links to your personal site. |
 
 Click **Save** and Scholar Rocket fetches your stats.
 
@@ -67,16 +68,23 @@ The toolbar badge turns green while there are citations you haven't looked at ye
 ## 📈 How the growth curve works
 
 - Every successful sync saves that day's total citations (a later sync on the same day replaces it), so the curve gains one point per day.
-- For the time before the extension started recording, the curve begins with your year-end totals from Scholar's citations-per-year chart.
-- Once there is a week of daily data, switch between **30D**, **1Y** and **All**; shorter ranges zoom in so day-to-day growth is visible.
-- In **All** and **1Y**, the recent stretch (from the 1st of last month) takes most of the width, under a light band, so recent growth isn't squeezed into a corner.
+- Once there is a week of daily data, switch between **30D**, **1Y** and **All**. **30D** is a staircase with one step per day; **1Y** and **All** are smooth curves. Time runs evenly across all three, so a steeper line always means faster growth. The number at the top left is the growth over the chosen range.
+- The lighter part of the curve is the time before the extension started recording. The small dots are your real year-end totals from Scholar's citations-per-year chart. Between them the curve is an **estimate** (marked `≈` when you hover): each paper builds up to its current citations from the month it was posted on arXiv, or from the start of its publication year if Scholar lists no arXiv number. The estimate always passes through the real totals and needs no extra requests to Scholar.
+
+## 💾 Backing up your history
+
+The daily record lives only in your browser. Removing the extension, or loading it from a different folder, starts it from zero, so export a copy first.
+
+- **Export** (⚙ Settings, bottom) saves one `.json` file with your settings and one total per recorded day.
+- **Import** opens a small window: drop the file there or choose it. It only fills in days that are missing and never changes days you already have. On a fresh install it also restores your settings.
+- A backup can only be imported into the Scholar profile it came from.
 
 ## 🔄 How syncing works
 
 - Scholar Rocket refreshes automatically in the background every **6 hours**, and when you open the popup if the data is older than that.
 - Each sync reads every page of your profile (up to 1,000 papers), so a paper moving up the citation ranking is never mistaken for new citations.
 - You can sync manually by tapping your **display name** at the top of the popup (once per hour to stay polite to Google); hover it to see when the last sync was.
-- If Google shows a CAPTCHA, a **Verify ↗** chip appears under your name — click it, solve the CAPTCHA, then tap your name to retry.
+- If Google shows a CAPTCHA, a **Verify ↗** chip appears at the top of the card — click it, solve the CAPTCHA, then tap your name to retry.
 
 ## 🗂️ Project Structure
 
@@ -97,7 +105,7 @@ scholar-rocket/
 
 ## 🔒 Privacy
 
-Scholar Rocket only requests permission to read your **own public Google Scholar page**. It stores your settings and citation snapshots locally and sends nothing to any third party.
+Scholar Rocket only requests permission to read your **own public Google Scholar page**. It stores your settings and citation snapshots locally and sends nothing to any third party. An exported backup is a plain file on your computer; it contains your Scholar ID, display name, homepage and daily totals.
 
 ## 🎨 Color Palette
 

@@ -83,6 +83,8 @@ function localDay(ts) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+const MAX_DAYS = 3660;
+
 // The daily record behind the growth curve: one total per day, and a later sync on the
 // same day replaces that day's total. Kept for ten years.
 function recordDay(history, snapshot) {
@@ -90,7 +92,7 @@ function recordDay(history, snapshot) {
   const day = localDay(snapshot.time);
   if (days.length > 0 && days[days.length - 1].d === day) days[days.length - 1] = { d: day, t: snapshot.total };
   else days.push({ d: day, t: snapshot.total });
-  return { userId: snapshot.userId, days: days.slice(-3660) };
+  return { userId: snapshot.userId, days: days.slice(-MAX_DAYS) };
 }
 
 // Shortens large numbers to fit the toolbar badge, which has room for about four characters.

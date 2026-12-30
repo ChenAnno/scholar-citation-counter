@@ -52,6 +52,17 @@ const inputScholar = $("input-scholar");
 const inputName = $("input-name");
 const inputHome = $("input-home");
 
+// Export / import of the daily history.
+const backupNoteEl = $("backup-note");
+const exportBtn = $("export-history");
+const importSheet = $("import-sheet");
+const importDropEl = $("import-drop");
+const importTitleEl = $("import-title");
+const importSubEl = $("import-sub");
+const importChooseBtn = $("import-choose");
+const importFileInput = $("import-file");
+const importWindow = location.search === "?import";
+
 let state = {};          // STATE_KEYS as last read from storage
 let syncing = false;
 let flashMessage = "";
@@ -215,6 +226,8 @@ function playOnce(node, className) {
 
 // Shows the total, counting up from the previous value when a sync changed it.
 function showTotal(total) {
+  // A sync renders more than once; the later renders must not cut the count-up short.
+  if (total != null && total === shownTotal) return;
   cancelAnimationFrame(countFrame);
   const from = shownTotal;
   shownTotal = total;
@@ -222,7 +235,7 @@ function showTotal(total) {
     countEl.textContent = "—";
     return;
   }
-  if (from == null || from === total || reduceMotion.matches) {
+  if (from == null || reduceMotion.matches) {
     countEl.textContent = numberFormat.format(total);
     return;
   }
@@ -396,6 +409,10 @@ function openSheet(sheet, focusTarget) {
 
 function closeSheet() {
   if (!openSheetEl) return;
+  if (importWindow) {
+    window.close();
+    return;
+  }
   openSheetEl.classList.remove("is-open");
   openSheetEl = null;
   app.classList.remove("has-sheet");
@@ -501,8 +518,8 @@ newRowBtn.addEventListener("click", () => {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RANGES = [["30D", 30], ["1Y", 365], ["All", Infinity]];
 const RANGE_KEY = "growthRange";   // the viewer's last choice, a per-browser convenience
-const RECENT_SHARE = 0.62;          // width given to the recent stretch in long views
 const monthFormat = new Intl.DateTimeFormat("en-US", { month: "short" });
+const monthYearFormat = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" });
 
 // Total citations at the end of each year. Scholar gives citations per year; counting back
 // from today's total keeps the last point equal to the number on the card, even when the
@@ -522,23 +539,84 @@ function dayToTime(day) {
   return new Date(y, m - 1, d).getTime();
 }
 
-// The curve: one point per day the extension recorded (today's is always the latest
-// total), preceded by Scholar's year-end totals for the years before recording began.
+// When a paper could start collecting citations: the middle of the month it was posted on
+// arXiv, else the start of its publication year.
+function paperStart(paper, fallback) {
+  if (paper.posted) {
+    const [y, m] = paper.posted.split("-").map(Number);
+    return new Date(y, m - 1, 15).getTime();
+  }
+  return paper.year ? new Date(Number(paper.year), 0, 1).getTime() : fallback;
+}
+
+// Estimates the growth between Scholar's year-end totals and the first recorded day, where
+// there is no daily data. Each paper builds up to its current count from the day it came out,
+// so the curve bends when a paper takes off. The estimate only shapes the way between two
+// known totals; it is scaled to pass through every one of them.
+function estimateBetween(anchors, recorded, papers, now) {
+  if (anchors.length < 2) return [];
+  const starts = papers
+    .map((p) => ({ cites: p.cites, start: paperStart(p, anchors[0].t) }))
+    .filter((p) => p.cites > 0 && p.start < now);
+  // `pace` 1 is steady growth since release; above 1 it speeds up.
+  const builtBy = (t, pace) => starts.reduce(
+    (sum, p) => sum + (t > p.start ? p.cites * Math.pow((t - p.start) / (now - p.start), pace) : 0), 0);
+
+  // Pick the pace that reproduces what was recorded in the first three months of daily data.
+  const before = anchors[anchors.length - 2];
+  const first = anchors[anchors.length - 1];
+  const check = recorded.filter((p) => p.t <= first.t + 90 * DAY_MS).pop();
+  let pace = 1;
+  if (check.t - first.t >= 14 * DAY_MS && check.total > before.total) {
+    const actual = (check.total - first.total) / (check.total - before.total);
+    let lo = 1;
+    let hi = 3;
+    for (let i = 0; i < 20; i++) {
+      pace = (lo + hi) / 2;
+      const start = builtBy(before.t, pace);
+      const share = (builtBy(check.t, pace) - builtBy(first.t, pace)) / (builtBy(check.t, pace) - start || 1);
+      if (share < actual) lo = pace;
+      else hi = pace;
+    }
+  }
+
+  const points = [];
+  for (let i = 1; i < anchors.length; i++) {
+    const a = anchors[i - 1];
+    const b = anchors[i];
+    const base = builtBy(a.t, pace);
+    const span = builtBy(b.t, pace) - base;
+    const from = new Date(a.t);
+    // Two points a month, on the 1st and the 15th.
+    for (let half = 1; ; half++) {
+      const t = new Date(from.getFullYear(), from.getMonth() + (half >> 1), half % 2 ? 15 : 1).getTime();
+      if (t >= b.t - 5 * DAY_MS) break;
+      if (t <= a.t + 5 * DAY_MS) continue;
+      const share = span > 0 ? (builtBy(t, pace) - base) / span : (t - a.t) / (b.t - a.t);
+      points.push({ t, total: a.total + (b.total - a.total) * share, estimated: true });
+    }
+  }
+  return points;
+}
+
+// The curve: one point per day the extension recorded (today's is always the latest total),
+// preceded by Scholar's year-end totals and an estimate of the way between them.
 function growthSeries(snap, history) {
   const days = history && history.userId === snap.userId ? history.days.slice() : [];
   const today = localDay(snap.time);
   if (days.length > 0 && days[days.length - 1].d === today) days[days.length - 1] = { d: today, t: snap.total };
   else days.push({ d: today, t: snap.total });
 
-  const firstDay = dayToTime(days[0].d);
-  const points = [];
-  for (const p of snap.byYear ? growthPoints(snap.byYear, snap.total) : []) {
-    const t = new Date(p.year, 11, 31).getTime();
-    if (t < firstDay) points.push({ t, total: p.total, yearEnd: p.year });
-  }
-  for (const d of days) points.push({ t: dayToTime(d.d), total: d.t });
-  points.forEach((p, i) => { p.gain = i > 0 ? p.total - points[i - 1].total : null; });
-  return { points, firstDay, dailySpan: Math.round((dayToTime(days[days.length - 1].d) - firstDay) / DAY_MS) };
+  const recorded = days.map((d) => ({ t: dayToTime(d.d), total: d.t }));
+  const firstDay = recorded[0].t;
+  const yearEnds = (snap.byYear ? growthPoints(snap.byYear, snap.total) : [])
+    .map((p) => ({ t: new Date(p.year, 11, 31).getTime(), total: p.total, yearEnd: p.year, gain: p.gain }))
+    .filter((p) => p.t < firstDay);
+  recorded.forEach((p, i) => { p.gain = i > 0 ? p.total - recorded[i - 1].total : null; });
+
+  const estimated = estimateBetween([...yearEnds, recorded[0]], recorded, Object.values(snap.papers), snap.time);
+  const past = [...yearEnds, ...estimated].sort((a, b) => a.t - b.t);
+  return { points: [...past, ...recorded], recorded, firstDay, dailySpan: Math.round((recorded[recorded.length - 1].t - firstDay) / DAY_MS) };
 }
 
 // Round axis bounds and step (1, 2, 2.5 or 5 × 10^k, about three steps, whole numbers).
@@ -611,6 +689,30 @@ function monotonePath(pts) {
   return d;
 }
 
+// A staircase: each total holds until the day it changed.
+function stepPath(pts, endX) {
+  const f = (v) => v.toFixed(1);
+  let d = `M${f(pts[0].x)},${f(pts[0].y)}`;
+  for (const p of pts.slice(1)) d += ` H${f(p.x)} V${f(p.y)}`;
+  return `${d} H${f(endX)}`;
+}
+
+// Recorded days sit under a pixel apart in long views, which draws as jitter. Thins them to
+// `minGap` for the line; every point before recording began, and the latest, stay.
+function thinned(points, firstDay, minGap) {
+  const last = points[points.length - 1];
+  let kept = -Infinity;
+  return points.filter((p) => {
+    if (p !== last && p.t > firstDay && (p.t - kept < minGap || last.t - p.t < minGap / 2)) return false;
+    kept = p.t;
+    return true;
+  });
+}
+
+function signed(n) {
+  return n < 0 ? `−${numberFormat.format(-n)}` : `+${numberFormat.format(n)}`;
+}
+
 function chartMessage(title) {
   const empty = el("div", "empty");
   empty.append(el("p", "empty-title", title));
@@ -619,9 +721,15 @@ function chartMessage(title) {
 
 function pointLabel(p) {
   if (p.yearEnd) return `End of ${p.yearEnd}`;
+  // No exact day for an estimate: "May 2026" on the 1st, "mid-May 2026" on the 15th.
+  if (p.estimated) return `${new Date(p.t).getDate() === 1 ? "" : "mid-"}${monthYearFormat.format(p.t)}`;
   if (localDay(p.t) === localDay(Date.now())) return "Today";
   const d = new Date(p.t);
   return (d.getFullYear() === new Date().getFullYear() ? dayFormat : dayYearFormat).format(d);
+}
+
+function totalLabel(p) {
+  return `${p.estimated ? "≈ " : ""}${numberFormat.format(Math.round(p.total))}`;
 }
 
 function savedRange() {
@@ -633,7 +741,7 @@ function renderChart(snap, rangeLabel) {
     chartMessage("No data yet");
     return;
   }
-  const { points, dailySpan } = growthSeries(snap, state.history);
+  const { points, recorded, firstDay, dailySpan } = growthSeries(snap, state.history);
   if (snap.total === 0 && points.length === 1) {
     chartMessage("No citations yet");
     return;
@@ -645,11 +753,32 @@ function renderChart(snap, rangeLabel) {
   if (!rangesOn || !RANGES.some(([label]) => label === range)) range = rangesOn ? "30D" : "All";
   const days = RANGES.find(([label]) => label === range)[1];
   const last = points[points.length - 1];
-  const from = Number.isFinite(days) ? last.t - days * DAY_MS : points[0].t;
-  const firstIn = points.findIndex((p) => p.t >= from);
-  // The point just before the window lets the curve enter from the left edge.
-  const shown = points.slice(Math.max(0, firstIn - 1));
-  const inWindow = shown.filter((p) => p.t >= from);
+  // 30D is a staircase of recorded days, each as wide as a day, today included. Longer ranges
+  // are a smooth curve that also covers the time before recording began.
+  const steps = range === "30D";
+  const pool = steps ? recorded : points;
+  const lastDate = new Date(last.t);
+  let from = points[0].t;
+  if (steps) from = Math.max(firstDay, new Date(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate() - days).getTime());
+  else if (Number.isFinite(days)) from = Math.max(from, last.t - days * DAY_MS);
+  const to = steps ? last.t + DAY_MS : last.t;
+  const firstIn = pool.findIndex((p) => p.t >= from);
+  // The point just before the window lets the line enter from the left edge.
+  const shown = pool.slice(pool[firstIn].t > from ? Math.max(0, firstIn - 1) : firstIn);
+  const inWindow = pool.slice(firstIn);
+
+  // Growth over the range: from the total at its left edge (read off the line when that falls
+  // between two points) to the latest total.
+  const [entry] = shown;
+  const [opening] = inWindow;
+  const startTotal = steps || entry === opening
+    ? entry.total
+    : entry.total + (opening.total - entry.total) * ((from - entry.t) / (opening.t - entry.t));
+  const gain = Math.round(last.total - startTotal);
+  const gainIsEstimate = !steps && Boolean(entry.estimated || opening.estimated);
+  let period = `since ${opening.yearEnd ? `Dec ${opening.yearEnd}` : pointLabel(opening)}`;
+  if (steps) period = `in ${plural(Math.round((last.t - from) / DAY_MS), "day")}`;
+  else if (Number.isFinite(days) && from > points[0].t) period = "in 1 year";
 
   // ---- Geometry ----
   const W = 272;
@@ -659,21 +788,12 @@ function renderChart(snap, rangeLabel) {
   const plotH = H - M.top - M.bottom;
   // All starts the axis at zero; a shorter range zooms to its own values so daily growth shows.
   const fromZero = range === "All";
-  const values = inWindow.map((p) => p.total);
+  const values = (steps ? shown : inWindow).map((p) => p.total);
   const { bottom, top, step } = niceRange(Math.min(...values), Math.max(...values), fromZero);
-  // Long views give the recent stretch (from the 1st of last month) most of the width, so
-  // recent growth is not squeezed against the right edge. A light band marks the zoomed part.
-  const end = new Date(last.t);
-  const pivot = new Date(end.getFullYear(), end.getMonth() - 1, 1).getTime();
-  const split = pivot - from > 90 * DAY_MS && last.t > pivot;
-  const xPivot = M.left + plotW * (1 - RECENT_SHARE);
-  const x = (t) => {
-    if (last.t === from) return M.left + plotW / 2;
-    if (!split) return M.left + ((t - from) / (last.t - from)) * plotW;
-    return t <= pivot
-      ? M.left + ((t - from) / (pivot - from)) * (xPivot - M.left)
-      : xPivot + ((t - pivot) / (last.t - pivot)) * (M.left + plotW - xPivot);
-  };
+  // Time runs evenly across the chart, so a steeper line always means faster growth.
+  const x = (t) => (to === from ? M.left + plotW / 2 : M.left + ((t - from) / (to - from)) * plotW);
+  // Where a point is marked: in 30D, the middle of its day.
+  const markX = (p) => x(steps ? p.t + DAY_MS / 2 : p.t);
   const y = (v) => M.top + plotH - ((v - bottom) / (top - bottom)) * plotH;
 
   const svg = svgEl("svg", {
@@ -682,17 +802,21 @@ function renderChart(snap, rangeLabel) {
     height: H,
     viewBox: `0 0 ${W} ${H}`,
     role: "img",
-    "aria-label": `Total citations, ${range === "All" ? "all time" : `last ${range}`}: ${numberFormat.format(inWindow[0].total)} to ${numberFormat.format(last.total)}`
+    "aria-label": `Total citations, ${range === "All" ? "all time" : `last ${range}`}: ${totalLabel(inWindow[0])} to ${numberFormat.format(last.total)}`
   });
   const defs = svgEl("defs");
   const fill = svgEl("linearGradient", { id: "growth-fill", x1: 0, y1: 0, x2: 0, y2: 1 });
   fill.append(svgEl("stop", { class: "fill-top", offset: "0%" }), svgEl("stop", { class: "fill-bottom", offset: "100%" }));
   const clip = svgEl("clipPath", { id: "growth-clip" });
   clip.append(svgEl("rect", { x: M.left, y: M.top - 6, width: plotW + 6, height: plotH + 6 }));
-  defs.append(fill, clip);
+  // The same line is drawn lighter up to the first recorded day, solid from there on.
+  const recordedX = Math.max(M.left, Math.min(M.left + plotW, x(firstDay)));
+  const clipPast = svgEl("clipPath", { id: "growth-clip-past" });
+  clipPast.append(svgEl("rect", { x: M.left, y: M.top - 6, width: recordedX - M.left, height: plotH + 12 }));
+  const clipRecorded = svgEl("clipPath", { id: "growth-clip-recorded" });
+  clipRecorded.append(svgEl("rect", { x: recordedX, y: M.top - 6, width: M.left + plotW + 6 - recordedX, height: plotH + 12 }));
+  defs.append(fill, clip, clipPast, clipRecorded);
   svg.append(defs);
-
-  if (split) svg.append(svgEl("rect", { class: "recent-band", x: xPivot, y: M.top, width: M.left + plotW - xPivot, height: plotH }));
 
   // Recessive hairline grid with compact y ticks.
   for (let v = bottom; v <= top + step / 2; v += step) {
@@ -701,16 +825,11 @@ function renderChart(snap, rangeLabel) {
     label.textContent = compactTick(v);
     svg.append(label);
   }
-  // Date labels: with the split, a couple on each side plus the date where the zoom starts.
-  // Kept at least 38px apart, preferring the zoom start and the latest dates.
-  const candidates = split
-    ? [{ t: pivot, label: dayFormat.format(pivot) },
-       ...timeTicks(pivot, last.t).filter((tk) => tk.t > pivot).reverse(),
-       ...timeTicks(from, pivot).filter((tk) => tk.t < pivot).reverse()]
-    : timeTicks(from, last.t).reverse();
+  // Date labels, at least 38px apart, preferring the latest dates.
+  const candidates = timeTicks(from, last.t).reverse();
   const placed = [];
   for (const tick of candidates) {
-    const tx = x(tick.t);
+    const tx = markX(tick);
     if (tx < M.left + 10 || tx > W - 4) continue;
     if (placed.some((px) => Math.abs(px - tx) < 38)) continue;
     placed.push(tx);
@@ -719,22 +838,25 @@ function renderChart(snap, rangeLabel) {
     svg.append(label);
   }
 
-  // Soft fading fill + 2px curve, clipped to the plot so an entering segment starts at its edge.
+  // Soft fading fill + 2px line, clipped to the plot so an entering segment starts at its edge.
   const plotted = svgEl("g", { "clip-path": "url(#growth-clip)" });
-  if (shown.length > 1) {
-    const linePath = monotonePath(shown.map((p) => ({ x: x(p.t), y: y(p.total) })));
+  if (shown.length > 1 || steps) {
+    const linePts = (steps ? shown : thinned(shown, firstDay, (8 * (to - from)) / plotW)).map((p) => ({ x: x(p.t), y: y(p.total) }));
+    const linePath = steps ? stepPath(linePts, x(to)) : monotonePath(linePts);
     const baseY = (M.top + plotH).toFixed(1);
     plotted.append(
-      svgEl("path", { class: "chart-area", d: `${linePath} L${x(last.t).toFixed(1)},${baseY} L${x(shown[0].t).toFixed(1)},${baseY} Z` }),
-      svgEl("path", { class: "chart-line", d: linePath })
+      svgEl("path", { class: "chart-area", d: `${linePath} L${x(to).toFixed(1)},${baseY} L${linePts[0].x.toFixed(1)},${baseY} Z` }),
+      svgEl("path", { class: "chart-line is-past", d: linePath, "clip-path": "url(#growth-clip-past)" }),
+      svgEl("path", { class: "chart-line", d: linePath, "clip-path": "url(#growth-clip-recorded)" })
     );
   }
   svg.append(plotted);
-  // A dot per point while they are few; otherwise only the latest. The total is the one label.
-  for (const p of inWindow.length <= 12 ? inWindow : [last]) {
-    svg.append(svgEl("circle", { class: "chart-dot", cx: x(p.t), cy: y(p.total), r: 4 }));
+  // Small dots on Scholar's year-end totals, a full one on the latest, which is the one label.
+  for (const p of inWindow) {
+    if (p.yearEnd) svg.append(svgEl("circle", { class: "chart-dot is-past", cx: x(p.t), cy: y(p.total), r: 3 }));
   }
-  const endLabel = svgEl("text", { class: "end-label", x: x(last.t) - 8, y: y(last.total) - 9, "text-anchor": "end" });
+  svg.append(svgEl("circle", { class: "chart-dot", cx: markX(last), cy: y(last.total), r: 4 }));
+  const endLabel = svgEl("text", { class: "end-label", x: markX(last) - 8, y: y(last.total) - 9, "text-anchor": "end" });
   endLabel.textContent = numberFormat.format(last.total);
   svg.append(endLabel);
 
@@ -759,7 +881,7 @@ function renderChart(snap, rangeLabel) {
   const show = (i) => {
     active = Math.max(0, Math.min(inWindow.length - 1, i));
     const p = inWindow[active];
-    const px = x(p.t);
+    const px = markX(p);
     cross.setAttribute("x1", px);
     cross.setAttribute("x2", px);
     focusDot.setAttribute("cx", px);
@@ -768,13 +890,14 @@ function renderChart(snap, rangeLabel) {
     focusDot.setAttribute("visibility", "visible");
     endLabel.setAttribute("visibility", "hidden");
     tipDate.textContent = pointLabel(p);
-    tipValue.textContent = numberFormat.format(p.total);
-    tipGain.textContent = p.gain == null ? "" : `+${numberFormat.format(Math.max(0, p.gain))}`;
-    tipGain.hidden = p.gain == null;
+    tipValue.textContent = totalLabel(p);
+    tipGain.textContent = p.estimated ? "estimated" : p.gain == null ? "" : signed(p.gain);
+    tipGain.hidden = !tipGain.textContent;
     tip.hidden = false;
-    // Keep the tooltip beside the crosshair, on whichever side has room.
-    const tipW = tip.offsetWidth;
-    tip.style.left = `${px + 10 + tipW <= W ? px + 10 : Math.max(0, px - 10 - tipW)}px`;
+    // A rising line leaves the space above and to the left empty, so the tooltip goes there
+    // when it fits, and right of the crosshair near the start.
+    const leftOf = px - 10 - tip.offsetWidth;
+    tip.style.left = `${leftOf >= M.left - 4 ? leftOf : px + 10}px`;
   };
   const hide = () => {
     active = -1;
@@ -786,7 +909,7 @@ function renderChart(snap, rangeLabel) {
   hit.addEventListener("pointermove", (event) => {
     const mx = event.clientX - svg.getBoundingClientRect().left;
     let nearest = 0;
-    inWindow.forEach((p, i) => { if (Math.abs(x(p.t) - mx) < Math.abs(x(inWindow[nearest].t) - mx)) nearest = i; });
+    inWindow.forEach((p, i) => { if (Math.abs(markX(p) - mx) < Math.abs(markX(inWindow[nearest]) - mx)) nearest = i; });
     show(nearest);
   });
   hit.addEventListener("pointerleave", hide);
@@ -799,7 +922,7 @@ function renderChart(snap, rangeLabel) {
     }
   });
 
-  // ---- Range control (one row above the chart) ----
+  // ---- Growth over the range + range control (one row above the chart) ----
   const parts = [];
   if (rangesOn) {
     const seg = el("div", "range-seg");
@@ -812,10 +935,19 @@ function renderChart(snap, rangeLabel) {
       btn.addEventListener("click", () => {
         try { localStorage.setItem(RANGE_KEY, label); } catch (e) { /* per-viewer convenience only */ }
         renderChart(currentSnapshot(), label);
+        // The control was redrawn; keep keyboard focus on the chosen range.
+        chartBodyEl.querySelector(".range-btn.is-on").focus({ preventScroll: true });
       });
       seg.append(btn);
     }
-    parts.push(seg);
+    const gainEl = el("div", "range-gain");
+    gainEl.append(
+      el("span", gain > 0 ? "range-gain-value" : "range-gain-value is-flat", `${gainIsEstimate ? "≈ " : ""}${signed(gain)}`),
+      period
+    );
+    const row = el("div", "range-row");
+    row.append(gainEl, seg);
+    parts.push(row);
   }
   parts.push(wrap);
 
@@ -828,8 +960,8 @@ function renderChart(snap, rangeLabel) {
     const row = el("tr");
     row.append(
       el("td", null, pointLabel(p)),
-      el("td", null, p.gain == null ? "—" : `+${numberFormat.format(Math.max(0, p.gain))}`),
-      el("td", "muted", numberFormat.format(p.total))
+      el("td", null, p.gain == null ? "—" : signed(p.gain)),
+      el("td", "muted", totalLabel(p))
     );
     table.append(row);
   }
@@ -872,6 +1004,9 @@ async function openSettings() {
   inputHome.value = state.homepageUrl || "";
   saveSettingsBtn.textContent = "Save";
   saveSettingsBtn.classList.remove("is-done");
+  const recordedDays = currentHistory().length;
+  exportBtn.hidden = recordedDays === 0;
+  backupNoteEl.textContent = recordedDays > 0 ? `${plural(recordedDays, "day")} of history` : "Have a backup?";
 
   openSheet(settingsSheet, configured ? null : inputScholar);
 }
@@ -911,13 +1046,135 @@ settingsForm.addEventListener("submit", async (event) => {
   }, 600);
 });
 
+// ---- Backup: export and import the daily history ----
+
+const BACKUP_APP = "scholar-rocket";
+
+function currentHistory() {
+  const { history } = state;
+  return history && history.userId === state.scholarUserId ? history.days : [];
+}
+
+// One JSON file with the settings and one total per recorded day. A data: URL, unlike a
+// blob: one, still downloads if the popup closes behind a "Save as" dialog.
+exportBtn.addEventListener("click", async () => {
+  await loadState();
+  const settings = {};
+  for (const key of CONFIG_KEYS) if (state[key]) settings[key] = state[key];
+  const backup = { app: BACKUP_APP, format: 1, exported: new Date().toISOString(), settings, days: currentHistory() };
+  const link = el("a");
+  link.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(backup, null, 1))}`;
+  link.download = `scholar-rocket-${localDay(Date.now())}.json`;
+  link.click();
+  backupNoteEl.textContent = "Exported";
+});
+
+// The popup can close when a file dialog takes the focus, so importing gets its own window.
+$("import-history").addEventListener("click", () => {
+  chrome.windows.create({ url: "popup.html?import", type: "popup", width: 320, height: 360 });
+});
+
+// Reads a backup file, keeping only what is valid. Returns null if it is not one of ours.
+function parseBackup(text) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { return null; }
+  if (!data || data.app !== BACKUP_APP || !data.settings || !Array.isArray(data.days)) return null;
+
+  const [scholarUserId, scholarLang, scholarDomain, displayName, homepageUrl] = CONFIG_KEYS
+    .map((key) => (typeof data.settings[key] === "string" ? data.settings[key] : ""));
+  if (!/^[\w-]+$/.test(scholarUserId)) return null;
+  const today = localDay(Date.now());
+  const days = data.days
+    .filter((p) => p && typeof p.d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.d) && localDay(dayToTime(p.d)) === p.d &&
+      p.d <= today && Number.isInteger(p.t) && p.t >= 0)
+    .map(({ d, t }) => ({ d, t }));
+  if (days.length === 0) return null;
+
+  return {
+    days,
+    settings: {
+      scholarUserId,
+      scholarLang: /^[\w-]{2,10}$/.test(scholarLang) ? scholarLang : DEFAULT_LANG,
+      scholarDomain: /^scholar\.google(\.[a-z]{2,3}){1,2}$/.test(scholarDomain) ? scholarDomain : DEFAULT_DOMAIN,
+      displayName,
+      homepageUrl: /^https?:\/\//i.test(homepageUrl) ? homepageUrl : ""
+    }
+  };
+}
+
+// Adds the days that are missing here. Days already recorded always win.
+function mergeDays(current, imported) {
+  const byDay = new Map(imported.map((p) => [p.d, p]));
+  for (const p of current) byDay.set(p.d, p);
+  return [...byDay.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).slice(-MAX_DAYS);
+}
+
+function showImportResult(kind, title, sub) {
+  importDropEl.classList.toggle("is-done", kind === "done");
+  importDropEl.classList.toggle("is-error", kind === "error");
+  importTitleEl.textContent = title;
+  importSubEl.textContent = sub;
+  importChooseBtn.hidden = kind === "done";
+  if (kind === "done") $("import-icon").replaceChildren(...icon("tpl-check").childNodes);
+}
+
+async function importBackup(file) {
+  const backup = file ? parseBackup(await file.text()) : null;
+  if (!backup) {
+    showImportResult("error", "Can’t import this file", "It isn’t a Scholar Rocket backup.");
+    return;
+  }
+  await loadState();
+  const { scholarUserId } = backup.settings;
+  if (state.scholarUserId && state.scholarUserId !== scholarUserId) {
+    showImportResult("error", "Can’t import this file", "It belongs to a different Scholar profile.");
+    return;
+  }
+
+  // On a fresh install the backup also brings back the settings.
+  const setup = !state.scholarUserId;
+  const before = setup ? [] : currentHistory();
+  const days = mergeDays(before, backup.days);
+  await chrome.storage.local.set({ ...(setup ? backup.settings : {}), history: { userId: scholarUserId, days } });
+
+  const added = days.length - before.length;
+  showImportResult("done", added > 0 ? `Added ${plural(added, "day")}` : "Nothing to add",
+    `${plural(days.length, "day")} of history since ${formatWhen(dayToTime(days[0].d))}`);
+  if (setup) startSync();
+}
+
+importChooseBtn.addEventListener("click", () => importFileInput.click());
+importFileInput.addEventListener("change", () => {
+  if (importFileInput.files.length > 0) importBackup(importFileInput.files[0]);
+  importFileInput.value = "";   // so the same file can be picked again
+});
+
+// The whole window takes the drop; otherwise a near miss would open the file instead.
+function setUpImportWindow() {
+  document.documentElement.classList.add("in-window");
+  document.title = "Import history";
+  document.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    importDropEl.classList.add("is-over");
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) importDropEl.classList.remove("is-over");
+  });
+  document.addEventListener("drop", (event) => {
+    event.preventDefault();
+    importDropEl.classList.remove("is-over");
+    importBackup(event.dataTransfer.files[0]);
+  });
+  openSheet(importSheet, importChooseBtn);
+}
+
 // ---- Init ----
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   loadState().then(() => {
     render();
-    if (openSheetEl === chartSheet && changes.snapshot) renderChart(currentSnapshot());
+    if (openSheetEl === chartSheet && (changes.snapshot || changes.history)) renderChart(currentSnapshot());
   });
 });
 
@@ -925,6 +1182,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
 setInterval(renderStatus, 30 * 1000);
 
 (async function init() {
+  if (importWindow) {
+    setUpImportWindow();
+    return;
+  }
   await settleSeen();
   await loadState();
   render();
